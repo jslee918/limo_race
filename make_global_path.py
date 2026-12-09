@@ -179,6 +179,8 @@ def main():
     ap.add_argument('--smooth', type=float, default=0.06, help='스플라인 평활 정도 [m] (클수록 매끈, 코너를 더 깎음)')
     ap.add_argument('--free-pix', type=int, default=240, help='이 값 이상의 픽셀만 free 로 취급')
     ap.add_argument('--fill-holes', type=int, default=40, help='이 픽셀 수 이하의 회색 점은 free 로 메움')
+    ap.add_argument('--remove-obstacles', type=int, default=150,
+                    help='이 픽셀 수 이하의 검은 덩어리(= 장애물)는 지우고 경로를 만든다. 장애물은 주행 중 라이다로 피한다. 0 이면 끔')
     ap.add_argument('--vmax', type=float, default=0.8)
     ap.add_argument('--vmin', type=float, default=0.3)
     ap.add_argument('--a-lat', type=float, default=0.8, help='허용 횡가속도 [m/s^2]')
@@ -190,6 +192,14 @@ def main():
     H, W = img.shape
     free = img >= a.free_pix
     free = fill_small_unknown_holes(img, free, a.fill_holes)
+    if a.remove_obstacles > 0:                              # 작은 검은 덩어리(장애물)는 free 로 바꿔서 중앙선이 끊기지 않게 함
+        occ = img < 128
+        lab_o, n_o = ndi.label(occ, structure=np.ones((3, 3)))
+        if n_o > 0:
+            sz = ndi.sum(occ, lab_o, index=np.arange(1, n_o + 1))
+            small = np.isin(lab_o, np.where(sz <= a.remove_obstacles)[0] + 1)
+            print('장애물로 보고 지운 덩어리: %d개 (각 %d px 이하)' % (int((sz <= a.remove_obstacles).sum()), a.remove_obstacles))
+            free = free | small
 
     edt = ndi.distance_transform_edt(free) * res           # 각 픽셀에서 벽/미지까지 거리 [m]
     safe = edt >= a.clearance
