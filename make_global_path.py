@@ -26,7 +26,40 @@ import yaml
 from PIL import Image
 from scipy import ndimage as ndi
 from scipy.interpolate import splprep, splev
-from skimage.morphology import skeletonize
+try:                                              # skimage 가 없거나 깨져 있어도 돌아가게 numpy 대체 구현을 둔다
+    from skimage.morphology import skeletonize
+except Exception:
+    skeletonize = None
+
+
+def _zhang_suen(img):
+    """Zhang-Suen 세선화 (numpy 만 사용). img: bool 2D -> bool 2D (1픽셀 두께)"""
+    im = np.pad(img.astype(np.uint8), 1)
+    while True:
+        changed = False
+        for step in (0, 1):
+            P = [im[:-2, 1:-1], im[:-2, 2:], im[1:-1, 2:], im[2:, 2:],
+                 im[2:, 1:-1], im[2:, :-2], im[1:-1, :-2], im[:-2, :-2]]   # P2..P9
+            c = im[1:-1, 1:-1]
+            B = sum(P)
+            A = sum(((P[i] == 0) & (P[(i + 1) % 8] == 1)).astype(np.uint8) for i in range(8))
+            if step == 0:
+                c1 = (P[0] * P[2] * P[4]) == 0
+                c2 = (P[2] * P[4] * P[6]) == 0
+            else:
+                c1 = (P[0] * P[2] * P[6]) == 0
+                c2 = (P[0] * P[4] * P[6]) == 0
+            rm = (c == 1) & (B >= 2) & (B <= 6) & (A == 1) & c1 & c2
+            if rm.any():
+                im[1:-1, 1:-1][rm] = 0
+                changed = True
+        if not changed:
+            break
+    return im[1:-1, 1:-1].astype(bool)
+
+
+if skeletonize is None:
+    skeletonize = _zhang_suen
 
 NB8 = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
