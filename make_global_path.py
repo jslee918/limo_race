@@ -65,15 +65,58 @@ NB8 = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
 
 def load_map(yaml_path):
+    """map_server 규칙대로 읽는다: negate, occupied_thresh/free_thresh 를 지키고 16비트·컬러 이미지도 받는다.
+    반환 img 는 '254=빈칸, 205=모름, 0=벽' 으로 정리한 8비트 이미지."""
     with open(yaml_path) as f:
         meta = yaml.safe_load(f)
-    img_path = meta['image']
+    img_path = str(meta['image'])
     if not os.path.isabs(img_path):
         img_path = os.path.join(os.path.dirname(os.path.abspath(yaml_path)), img_path)
-    img = np.array(Image.open(img_path).convert('L'))
-    if int(meta.get('negate', 0)) == 1:
-        img = 255 - img
+    im = Image.open(img_path)
+    a = np.array(im if im.mode in ('L', 'I', 'I;16', 'I;16B', 'F') else im.convert('L')).astype(np.float64)
+    if a.max() > 255:
+        a = a * 255.0 / a.max()
+    p_occ = a / 255.0 if int(meta.get('negate', 0)) == 1 else (255.0 - a) / 255.0
+    occ = p_occ > float(meta.get('occupied_thresh', 0.65))
+    free = p_occ < float(meta.get('free_thresh', 0.25))
+    img = np.full(a.shape, 205, np.uint8)
+    img[free] = 254
+    img[occ] = 0
     return img, float(meta['resolution']), [float(v) for v in meta['origin']]
+
+
+def pick_track(safe, edt, res, near=None, H=None, origin=None):
+    """여유 공간 덩어리 중 '트랙'을 고른다.
+    - near(x,y) 를 주면 그 점에 가장 가까운 덩어리
+    - 아니면: 가운데에 구멍(섬)이 있는 고리 모양 덩어리 중 통로가 가장 좁은 것(= 덕트 트랙).
+      트랙 바깥 바닥까지 빈칸으로 그려진 지도에서 '바깥 넓은 바닥'을 고르는 실수를 막는다.
+    """
+    lab, n = ndi.label(safe, structure=np.ones((3, 3)))
+    if n == 0:
+        return None
+    sizes = ndi.sum(safe, lab, index=np.arange(1, n + 1))
+    if near is not None:
+        c = int((near[0] - origin[0]) / res)
+        r = int(H - 1 - (near[1] - origin[1]) / res)
+        d = ndi.distance_transform_edt(lab == 0, return_indices=True)[1]
+        r = min(max(r, 0), lab.shape[0] - 1); c = min(max(c, 0), lab.shape[1] - 1)
+        k = lab[d[0][r, c], d[1][r, c]]
+        return lab == k
+    big = sizes.max()
+    cands = []
+    for k in range(1, n + 1):
+        if sizes[k - 1] < 0.05 * big or sizes[k - 1] * res * res < 0.5:
+            continue
+        comp = lab == k
+        filled = ndi.binary_fill_holes(comp)
+        if filled.sum() > comp.sum() * 1.05:                  # 섬을 둘러싼 고리
+            cands.append((float(np.median(edt[comp])), k))
+    if cands:
+        cands.sort()
+        if len(cands) > 1:
+            print('고리 모양 영역 %d개 중 통로가 가장 좁은 것을 트랙으로 선택 (통로 반폭 중앙값 %.2f m)' % (len(cands), cands[0][0]))
+        return lab == cands[0][1]
+    return lab == (np.argmax(sizes) + 1)
 
 
 def fill_small_unknown_holes(img, free, max_px):
@@ -177,7 +220,9 @@ def main():
     ap.add_argument('--clearance', type=float, default=0.20, help='벽에서 최소 이격 거리 [m] (차 반폭 0.11 + 여유)')
     ap.add_argument('--spacing', type=float, default=0.05, help='경로 점 간격 [m]')
     ap.add_argument('--smooth', type=float, default=0.06, help='스플라인 평활 정도 [m] (클수록 매끈, 코너를 더 깎음)')
-    ap.add_argument('--free-pix', type=int, default=240, help='이 값 이상의 픽셀만 free 로 취급')
+    ap.add_argument('--near', type=float, nargs=2, default=None, metavar=('X', 'Y'),
+                    help='트랙이 여러 덩어리로 보일 때 이 점(map 좌표) 근처 덩어리를 트랙으로 사용')
+    ap.add_argument('--free-pix', type=int, default=250, help='(load_map 이 254/205/0 으로 정리하므로 보통 그대로)')
     ap.add_argument('--fill-holes', type=int, default=40, help='이 픽셀 수 이하의 회색 점은 free 로 메움')
     ap.add_argument('--remove-obstacles', type=int, default=150,
                     help='이 픽셀 수 이하의 검은 덩어리(= 장애물)는 지우고 경로를 만든다. 장애물은 주행 중 라이다로 피한다. 0 이면 끔')
@@ -190,7 +235,7 @@ def main():
 
     img, res, origin = load_map(a.yaml)
     H, W = img.shape
-    free = img >= a.free_pix
+    free = img >= a.free_pix          # load_map 이 빈칸을 254 로 정리해 둠
     free = fill_small_unknown_holes(img, free, a.fill_holes)
     if a.remove_obstacles > 0:                              # 작은 검은 덩어리(장애물)는 free 로 바꿔서 중앙선이 끊기지 않게 함
         occ = img < 128
@@ -203,11 +248,9 @@ def main():
 
     edt = ndi.distance_transform_edt(free) * res           # 각 픽셀에서 벽/미지까지 거리 [m]
     safe = edt >= a.clearance
-    lab, n = ndi.label(safe, structure=np.ones((3, 3)))
-    if n == 0:
+    safe = pick_track(safe, edt, res, near=a.near, H=H, origin=origin)
+    if safe is None:
         sys.exit('주행 가능 영역이 없어요. --clearance 를 줄여 보세요.')
-    sizes = ndi.sum(safe, lab, index=np.arange(1, n + 1))
-    safe = lab == (np.argmax(sizes) + 1)                    # 가장 큰 덩어리(= 트랙)만 사용
 
     sk = prune_spurs(skeletonize(safe))
     if sk.sum() < 20:
@@ -241,19 +284,21 @@ def main():
                header='x,y,curv,v', comments='', fmt='%.5f')
     print('저장:', a.out_csv)
 
+    # 확인용 그림 (opencv 없이 PIL 로): 빨강 = 경로, 초록 = 경로 시작점, 파랑 = 그 다음(방향 표시)
     try:
-        import cv2
+        from PIL import ImageDraw
         sc = 3
-        vis = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        vis = cv2.resize(vis, (W * sc, H * sc), interpolation=cv2.INTER_NEAREST)
-        poly = np.stack([(cc + 0.5) * sc, (rr + 0.5) * sc], 1).astype(np.int32).reshape(-1, 1, 2)
-        cv2.polylines(vis, [poly], True, (0, 0, 255), 2)
-        cv2.circle(vis, tuple(int(t) for t in poly[0, 0]), 7, (0, 200, 0), -1)      # 초록 = 경로 시작점
-        cv2.circle(vis, tuple(int(t) for t in poly[len(poly) // 20, 0]), 5, (255, 0, 0), -1)  # 파랑 = 진행 방향
+        vis = Image.fromarray(img).convert('RGB').resize((W * sc, H * sc), Image.NEAREST)
+        dr = ImageDraw.Draw(vis)
+        pts = [((c + 0.5) * sc, (r + 0.5) * sc) for r, c in zip(rr, cc)]
+        dr.line(pts + pts[:1], fill=(255, 0, 0), width=2)
+        for k, col, rad in ((0, (0, 200, 0), 7), (len(pts) // 20, (0, 0, 255), 5)):
+            x0, y0 = pts[k]
+            dr.ellipse([x0 - rad, y0 - rad, x0 + rad, y0 + rad], fill=col)
         png = os.path.splitext(a.out_csv)[0] + '_preview.png'
-        cv2.imwrite(png, vis)
+        vis.save(png)
         print('확인용 이미지:', png)
-    except Exception as e:                                   # opencv 가 없어도 csv 는 만들어진다
+    except Exception as e:
         print('(미리보기 png 생략: %s)' % e)
 
 

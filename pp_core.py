@@ -67,17 +67,28 @@ class PurePursuit:
         # 직전 위치 근처(앞쪽 위주)만 탐색 -> 트랙의 반대편 직선으로 점프하는 일을 방지
         win = np.arange(-10, int(3.0 / self.ds)) + self.idx
         w = win % self.n
-        j = int(np.argmin((self.x[w] - x) ** 2 + (self.y[w] - y) ** 2))
+        d2 = (self.x[w] - x) ** 2 + (self.y[w] - y) ** 2
+        j = int(np.argmin(d2))
+        if d2[j] > 1.0:
+            # 1 m 넘게 떨어짐 = 위치추정이 다른 곳으로 '점프'(후보 정리)했다 -> 경로 전체에서 다시 찾는다
+            self.jumped = True
+            return int(np.argmin((self.x - x) ** 2 + (self.y - y) ** 2))
         return int(w[j])
 
     # ---------- 매 제어 주기마다 ----------
     def step(self, x, y, yaw, v_now):
         if self.idx is None:
             self.reset(x, y, yaw)
+        self.jumped = False
         new = self._nearest(x, y)
         d = (new - self.idx) % self.n
         if d > self.n // 2:
             d -= self.n
+        if self.jumped or abs(d) * self.ds > 1.0:     # 위치 점프는 진행 거리(바퀴 수)에 넣지 않는다
+            prog = self.progress
+            self.reset(x, y, yaw)                     # 새 자리에서 진행 방향도 다시 맞춘다(차가 향한 쪽)
+            self.progress = prog
+            new, d = self.idx, 0
         self.progress += d
         self.idx = new
         i = self.idx
