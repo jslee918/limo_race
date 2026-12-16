@@ -151,13 +151,20 @@ def score_poses(m, X, Y, T, P, sigma, origin=(0.0, 0.0), ray=True):
 
 
 # ------------------------------------------------------------------ 자동 시작 위치 찾기
-def global_search(m, scans, path_xy=None, lat_max=0.45, verbose=False, origin=(0.10, 0.0)):
+def global_search(m, scans, path_xy=None, lat_max=0.45, verbose=False, origin=(0.10, 0.0), direction=None):
     """scans: 정지 상태에서 모은 base_link 기준 점 배열 리스트 (같은 자리에서 찍힌 것).
     path_xy: 트랙 경로 (있으면 경로 근처만 찾아서 빠르고 트랙 밖 오답이 없다).
+    direction: 'cw'(시계방향) / 'ccw' 를 주면 그 방향으로 달리는 자세만 찾는다(반대 방향 오답이 원천 차단됨).
     반환: [(x, y, yaw, 점수), ...] 점수 높은 순, 서로 다른 자리만 (최대 5개)"""
     P0 = subsample(scans[0], 50)
     if path_xy is not None and len(path_xy) > 10:
         P = np.asarray(path_xy, float)
+        flips = (0.0, np.pi)
+        if direction in ('cw', 'ccw'):
+            area = 0.5 * np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])  # >0 = 반시계
+            if (area > 0) != (direction == 'ccw'):
+                P = P[::-1].copy()
+            flips = (0.0,)
         seg = np.hypot(*np.diff(np.vstack([P, P[:1]]), axis=0).T)
         s = np.concatenate([[0], np.cumsum(seg)])
         si = np.arange(0, s[-1], 0.10)
@@ -171,7 +178,7 @@ def global_search(m, scans, path_xy=None, lat_max=0.45, verbose=False, origin=(0
         X, Y, T = [], [], []
         for lat in lats:
             cx, cy = px - np.sin(th) * lat, py + np.cos(th) * lat
-            for flip in (0.0, np.pi):                          # 정방향 / 역방향 모두
+            for flip in flips:                                 # 정방향(/역방향)
                 for dy in dyaws:
                     X.append(cx); Y.append(cy); T.append(th + flip + dy)
         X, Y, T = np.concatenate(X), np.concatenate(Y), wrap(np.concatenate(T))

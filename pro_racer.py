@@ -55,7 +55,8 @@ class ProRacer(Node):
         P('output', 'ack')             # ack = LIMO PRO (AckermannDrive) / twist = /cmd_vel
         P('twist_topic', '/cmd_vel')
         P('rate', 15.0)
-        P('laps', 5.0)
+        P('laps', 10.0)
+        P('direction', 'cw')           # 경로를 도는 방향: cw(시계, 시험) / ccw / auto(차가 향한 쪽)
         P('wait_enter', True)          # False 면 READY 되는 즉시 출발(시험에선 쓰지 말 것)
         P('need_loc_ok', True)         # localizer 의 /loc/ok 가 True 일 때만 출발
         P('laser_x', float('nan'))
@@ -75,7 +76,7 @@ class ProRacer(Node):
         x, y, _, v = load_path(g('path_csv'))
         pp = PurePursuit(x, y, v, wheelbase=g('wheelbase'), max_steer=g('max_steer'),
                          ld_min=g('ld_min'), ld_gain=g('ld_gain'), ld_max=g('ld_max'),
-                         v_scale=1.0, laps=g('laps'), direction='auto')
+                         v_scale=1.0, laps=g('laps'), direction=g('direction'))
         gm = PF.GridMap(g('map')) if g('map') else None
         self.planner = Planner(pp, gm, **{k: g(k) for k in DEFAULTS})
 

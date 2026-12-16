@@ -31,14 +31,19 @@ DEFAULTS = dict(
     wheelbase=0.20, max_steer=0.40,
     v_max=0.7, a_acc=0.8, a_dec=1.5, a_lat=1.0,
     half_width=0.12,          # 차 반폭(0.11) + 범퍼
-    margin=0.06,              # 라이다 점에서 이만큼 더 떨어져야 '안 닿는다'고 본다
- map_margin=0.01,          # 지도 벽은 지도 오차(±칸 크기)가 있어 여유를 작게: 라이다가 벽을 이미 보고 있으므로 보조용
+    margin=0.18,              # 장애물(지도에 없는 점: 라바콘·상대차)에서 이만큼 더 떨어진다 (차 앞모서리가 커브에서 쓸고 지나가는 폭 + 라바콘 받침 0.28 m 사각판까지 고려)
+    wall_margin=0.05,         # 벽(지도 벽 위에 찍힌 라이다 점)에서는 이만큼만 (폭 1 m 통로에서 콘을 피할 공간 확보)
+    wall_band=0.12,           # 지도 벽에서 이 거리 안의 라이다 점은 '벽'으로 본다
     comfort=0.32,             # 여유가 이보다 작으면 비용 (가운데로 가려는 힘)
     lat_max=0.50, lat_step=0.05,
     horizon=3.0,              # 후보 길 길이 [m]
     blend=1.0,                # 옆으로 옮겨 가는 거리 [m] (속도에 비례해 늘림)
     w_center=1.0, w_change=2.0, w_clear=3.0,
-    tight_margin=0.03,        # 보통 여유로 갈 길이 없으면 이 작은 여유로 천천히(v_tight) 비집고 지나간다
+    tight_margin=0.13,        # 보통 여유로 갈 길이 없으면 이 작은 여유로 천천히(v_tight) 비집고 지나간다
+    tight_wall_margin=0.03,
+    squeeze_margin=0.08,      # 그래도 길이 없으면(콘이 급커브 바로 뒤 등) 마지막으로 이 여유로 아주 천천히(v_squeeze)
+    squeeze_wall_margin=0.02,
+    v_squeeze=0.15,
     v_tight=0.25,
     stop_gap=0.30,            # 막힌 지점까지 이 거리 남으면 정지
     stuck_time=2.5,           # 이 시간 넘게 막혀 서 있으면 후진해서 다시 잡는다
@@ -133,39 +138,48 @@ class Planner:
         if too_sharp.all():
             too_sharp[:] = False
         flat = C.reshape(-1, 2)
-        # 여유: 라이다 점까지(벽·박스·상대차 전부), 지도 벽까지(보조) 따로 잰다
-        cs = np.full(len(flat), 9.0)
+        # 여유: 라이다 점을 '벽 점'(지도 벽 위)과 '장애물 점'(지도에 없는 것: 콘·상대차)으로 나눠 따로 잰다
+        cs = np.full(len(flat), 9.0)      # 장애물까지
+        cw = np.full(len(flat), 9.0)      # 벽(라이다로 본 벽)까지
         if pts_world is not None and len(pts_world):
             near = pts_world[np.hypot(pts_world[:, 0] - x, pts_world[:, 1] - y) < p['horizon'] + 1.0]
             if len(near):
-                cs = cKDTree(near).query(flat)[0]
+                if self.m is not None:
+                    onwall = self.m.wall_dist(near[:, 0], near[:, 1]) < p['wall_band']
+                else:
+                    onwall = np.zeros(len(near), bool)
+                if (~onwall).any():
+                    cs = cKDTree(near[~onwall]).query(flat)[0]
+                if onwall.any():
+                    cw = cKDTree(near[onwall]).query(flat)[0]
         cm = self.m.wall_dist(flat[:, 0], flat[:, 1]) if self.m is not None else np.full(len(flat), 9.0)
         cs = cs.reshape(len(offs), -1)
-        cm = cm.reshape(len(offs), -1)
-        clear = np.minimum(cs, cm + 0.05)                     # 비용 계산용(가운데로 가려는 힘)
+        cm = np.minimum(cm, cw).reshape(len(offs), -1)        # 벽 = 지도 벽과 라이다로 본 벽 중 가까운 것
+        clear = np.minimum(cs - 0.05, cm + 0.05)              # 비용 계산용(가운데로·장애물에서 멀리)
         R = p['half_width'] + p['margin']
-        Rm = p['half_width'] + p['map_margin']
         # 이미 R 보다 가까이 붙어 있으면(조향 늦음 등) 처음 1 m 는 '지금 여유'까지 허용하고 점점 R 로 회복해야 한다.
         # (안 그러면 모든 후보가 바로 막힘 판정 -> 벽에 더 붙는 길을 고르는 악순환)
         def ramp(R_, c_now):
             c0 = max(0.06, min(R_, c_now - 0.03))
             return np.minimum(R_, c0 + (R_ - c0) * np.clip(s / 1.0, 0, 1))
         need = min(p['horizon'], 1.0 + 1.5 * self.v_cmd)
-        tight = False
-        for mg in (p['margin'], p['tight_margin']):
+        tight = 0
+        tiers = ((p['margin'], p['wall_margin']), (p['tight_margin'], p['tight_wall_margin']),
+                 (p['squeeze_margin'], p['squeeze_wall_margin']))
+        for ti, (mg, wmg) in enumerate(tiers):
             Rr = p['half_width'] + mg
+            Rm = p['half_width'] + wmg
             bad = (cs < ramp(Rr, float(cs[:, 0].min()))[None, :]) | (cm < ramp(Rm, float(cm[:, 0].min()))[None, :])
             bad[:, 0] = False                                  # 지금 서 있는 자리는 판단에서 뺀다
             s_free = np.where(bad.any(1), s[np.argmax(bad, 1)], s[-1] + ds)
             s_free = np.where(too_sharp, 0.0, s_free)
             ok = s_free >= need
             if ok.any():
+                tight = ti
                 break
-            tight = True
             need = min(need, 1.2)
         if not ok.any():
-            tight = False
-        self._dbg = (cs, np.minimum(cs, cm), offs, s)
+            tight = 0
         cost = (p['w_center'] * np.abs(offs) + p['w_change'] * np.abs(offs - self.o_prev) + 0.15 / Lc
                 + p['w_clear'] * np.clip(p['comfort'] - clear, 0, None)[:, :int(need / ds) + 1].mean(1))
         if ok.any():
@@ -195,8 +209,10 @@ class Planner:
         v = min(v, math.sqrt(p['a_lat'] / max(abs(kappa), 1e-3)))
         if abs(alpha) > 1.0:
             v = min(v, 0.25)
-        if tight:
+        if tight == 1:
             v = min(v, p['v_tight'])
+        elif tight == 2:
+            v = min(v, p['v_squeeze'])
         if blocked is not None:
             room = max(0.0, blocked - p['stop_gap'])
             v = min(v, math.sqrt(2 * p['a_dec'] * room) * 0.8)

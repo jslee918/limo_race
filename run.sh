@@ -11,7 +11,7 @@
 #    T1  ./run.sh driver         로봇 드라이버 (라이다·모터·EKF). 안 되면 ./run.sh driver2
 #    T2  ./run.sh loc            위치추정 (자동으로 시작 위치 찾기)
 #    T3  ./run.sh rviz           위치 눈으로 확인, 틀리면 2D Pose Estimate  (확인 후 닫아도 됨)
-#    T4  ./run.sh race 0.6       주행 (READY 뜨면 Enter = 출발, q+Enter / Ctrl+C = 정지)
+#    T4  ./run.sh race 0.6       주행 (10바퀴) (READY 뜨면 Enter = 출발, q+Enter / Ctrl+C = 정지)
 #  기타
 #    ./run.sh check              센서·TF 점검        ./run.sh look   위치 확인 그림 열기
 #    ./run.sh stop               주행 정지           ./run.sh clean  컨테이너·이미지·코드 전부 삭제(시험 끝)
@@ -125,7 +125,7 @@ case "$cmd" in
     cx "python3 localizer.py --ros-args -p map:='$MAP' -p path_csv:='$PATHCSV' $*"
     ;;
   race)
-    V=${1:-0.6}; LAPS=${2:-5}; EXTRA="${*:3}"
+    V=${1:-0.6}; LAPS=${2:-10}; EXTRA="${*:3}"
     [ -f "$PATHCSV" ] || { err "경로 없음 -> ./run.sh path"; exit 1; }
     say "주행: 최고속도 $V m/s, $LAPS 바퀴.  READY 뜨면 Enter = 출발 / q + Enter = 정지"
     cx "python3 pro_racer.py --ros-args -p path_csv:='$PATHCSV' -p map:='$MAP' -p v_max:=$V -p laps:=$LAPS $EXTRA"

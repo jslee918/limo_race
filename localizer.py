@@ -18,6 +18,7 @@
   path_csv      make_global_path.py 결과 (있으면 자동 찾기가 경로 근처만 봐서 빠르고 정확)
   init_x/y/yaw  시작 자세를 직접 줄 때 (주면 자동 찾기 안 함)
   laser_x/y/yaw 라이다 위치(base_link 기준). 기본은 TF 에서 읽고, TF 가 없으면 0.10/0/0
+  direction     cw(기본, 시계방향으로 달리는 자세만 찾음) / ccw / auto
   particles 500, beams 60
 """
 import math
@@ -81,6 +82,7 @@ class Localizer(Node):
         P('particles', 500)
         P('beams', 60)
         P('check_png', '')
+        P('direction', 'cw')           # 주행 방향: cw(시계) / ccw / auto(둘 다 찾기)
         g = lambda k: self.get_parameter(k).value
         self.g = g
         if not g('map'):
@@ -228,7 +230,9 @@ class Localizer(Node):
     def search(self, scans):
         t0 = time.time()
         self.get_logger().info('자동 위치 찾기 시작 (스캔 %d장)...' % len(scans))
-        cands = PF.global_search(self.m, scans, self.path, origin=self.laser[:2] if self.laser else (0.1, 0.0))
+        d_ = self.g('direction')
+        cands = PF.global_search(self.m, scans, self.path, origin=self.laser[:2] if self.laser else (0.1, 0.0),
+                                 direction=d_ if d_ in ('cw', 'ccw') else None)
         dt = time.time() - t0
         if not cands:
             self.get_logger().error('위치 후보를 못 찾았어요. 지도 파일이 맞는지, 차가 트랙 안에 있는지 확인 -> RViz 2D Pose Estimate 로 직접 찍어 주세요.')
